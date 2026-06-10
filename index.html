@@ -3,11 +3,11 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Live Local Barometer Tracker</title>
+    <title>Pixel 9a Hardware Barometer</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+            font-family: -apple-system, Roboto, Arial, sans-serif;
             background-color: #121212;
             color: #e0e0e0;
             margin: 0;
@@ -113,34 +113,27 @@
             margin-bottom: 15px;
             display: none;
         }
-        .source-tag {
-            font-size: 0.75rem;
-            color: #888;
-            text-align: center;
-            margin-top: 10px;
-        }
-        .source-tag a { color: #00adb5; text-decoration: none; }
     </style>
 </head>
 <body>
 
 <div class="container">
-    <h1>Web Barometer Tracker</h1>
+    <h1>Pixel 9a Barometer</h1>
     <div id="error" class="error-msg"></div>
 
     <div class="status-panel">
         <div>
-            <div style="font-size: 0.85rem; color: #a0a0a0;">Local Pressure</div>
+            <div style="font-size: 0.85rem; color: #a0a0a0;">Hardware Pressure</div>
             <div id="pressureValue" class="pressure-display">-- hPa</div>
         </div>
         <div style="text-align: right;">
-            <div style="font-size: 0.85rem; color: #a0a0a0;">GPS Tracking</div>
-            <div id="gpsStatus" style="color: #ff9f43; font-weight: bold; margin-top: 8px;">Awaiting GPS</div>
+            <div style="font-size: 0.85rem; color: #a0a0a0;">Sensor State</div>
+            <div id="sensorStatus" style="color: #ff9f43; font-weight: bold; margin-top: 8px;">Disconnected</div>
         </div>
     </div>
 
     <div class="btn-group">
-        <button id="startBtn">Sync Live Location</button>
+        <button id="startBtn">Read Hardware Sensor</button>
         <button id="recordBtn" class="secondary" disabled>Record Timestamp</button>
         <button id="exportBtn" class="secondary" disabled>Export CSV</button>
     </div>
@@ -149,31 +142,28 @@
         <canvas id="pressureChart"></canvas>
     </div>
 
-    <h2>Logged Datapoints</h2>
+    <h2>Logged Sequences</h2>
     <div class="table-container">
         <table id="logTable">
             <thead>
                 <tr>
                     <th>Local Timestamp</th>
-                    <th>Pressure Value</th>
+                    <th>Pressure</th>
                 </tr>
             </thead>
             <tbody></tbody>
         </table>
     </div>
-    <div class="source-tag">Data sourced via public API infrastructure from <a href="https://open-meteo.com" target="_blank">Open-Meteo</a>.</div>
 </div>
 
 <script>
+    let sensor = null;
     let chart = null;
-    let latitude = null;
-    let longitude = null;
-    let dataPollingInterval = null;
-    const maxChartPoints = 30;
+    const maxChartPoints = 40;
     const recordedData = [];
 
     const pressureValueEl = document.getElementById('pressureValue');
-    const gpsStatusEl = document.getElementById('gpsStatus');
+    const sensorStatusEl = document.getElementById('sensorStatus');
     const errorEl = document.getElementById('error');
     const startBtn = document.getElementById('startBtn');
     const recordBtn = document.getElementById('recordBtn');
@@ -187,14 +177,14 @@
             data: {
                 labels: [],
                 datasets: [{
-                    label: 'Surface Pressure (hPa)',
+                    label: 'Live Pressure (hPa)',
                     data: [],
                     borderColor: '#00adb5',
                     backgroundColor: 'rgba(0, 173, 181, 0.15)',
                     borderWidth: 2,
                     tension: 0.1,
                     fill: true,
-                    pointRadius: 3
+                    pointRadius: 2
                 }]
             },
             options: {
@@ -202,33 +192,15 @@
                 maintainAspectRatio: false,
                 scales: {
                     x: { grid: { color: '#2d2d2d' }, ticks: { color: '#a0a0a0', font: { size: 10 } } },
-                    y: { grid: { color: '#2d2d2d' }, ticks: { color: '#a0a0a0' }, decimals: 1 }
+                    y: { grid: { color: '#2d2d2d' }, ticks: { color: '#a0a0a0' }, suggestedMin: 950, suggestedMax: 1050 }
                 },
                 plugins: { legend: { display: false } }
             }
         });
     }
 
-    async function fetchAtmosphericPressure() {
-        if (!latitude || !longitude) return;
-        
-        try {
-            // Publicly accessible query to Open-Meteo historical & real-time weather grids
-            const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=surface_pressure`;
-            const response = await fetch(url);
-            
-            if (!response.ok) throw new Error("Weather database communication failure.");
-            const data = await response.json();
-            
-            const rawPressure = data.current.surface_pressure;
-            updateDashboard(rawPressure);
-        } catch (err) {
-            showError(`Data Error: ${err.message}`);
-        }
-    }
-
-    function updateDashboard(pressure) {
-        const hPa = parseFloat(pressure.toFixed(1));
+    function updateDashboard(pressureValue) {
+        const hPa = parseFloat(pressureValue.toFixed(2));
         pressureValueEl.textContent = `${hPa} hPa`;
         
         const timestamp = new Date();
@@ -241,40 +213,35 @@
                 chart.data.labels.shift();
                 chart.data.datasets[0].data.shift();
             }
-            chart.update();
+            chart.update('none');
         }
         recordBtn.disabled = false;
     }
 
-    function startTracking() {
-        if (!navigator.geolocation) {
-            showError("Your web browser does not support standard Geolocation.");
-            return;
-        }
+    function startHardwareSensor() {
+        if ('PressureSensor' in window) {
+            try {
+                // Read from the physical chip once every second
+                sensor = new PressureSensor({ frequency: 1 });
+                
+                sensor.addEventListener('reading', () => {
+                    updateDashboard(sensor.pressure);
+                });
 
-        gpsStatusEl.textContent = "Locating...";
-        
-        navigator.geolocation.watchPosition(
-            (position) => {
-                latitude = position.coords.latitude;
-                longitude = position.coords.longitude;
-                
-                gpsStatusEl.textContent = "Connected";
-                gpsStatusEl.style.color = "#2ed573";
+                sensor.addEventListener('error', (event) => {
+                    showError(`Hardware Error: ${event.error.message}. Make sure Chrome Flags are enabled.`);
+                });
+
+                sensor.start();
+                sensorStatusEl.textContent = "Active Chip";
+                sensorStatusEl.style.color = "#2ed573";
                 startBtn.disabled = true;
-                
-                // Initial immediate pull, then refresh data loop every 15 seconds
-                fetchAtmosphericPressure();
-                clearInterval(dataPollingInterval);
-                dataPollingInterval = setInterval(fetchAtmosphericPressure, 15000);
-            },
-            (error) => {
-                showError(`GPS Denial: ${error.message}. Please allow location access.`);
-                gpsStatusEl.textContent = "Denied";
-                gpsStatusEl.style.color = "#ff2e63";
-            },
-            { enableHighAccuracy: true }
-        );
+            } catch (err) {
+                showError(`Initialization Failed: ${err.message}`);
+            }
+        } else {
+            showError("PressureSensor API is blocked by Chrome. You must enable the 'Generic Sensor Extra Classes' flag.");
+        }
     }
 
     function showError(msg) {
@@ -283,41 +250,35 @@
     }
 
     recordBtn.addEventListener('click', () => {
-        const currentText = pressureValueEl.textContent;
-        if (currentText === '-- hPa') return;
+        const numericVal = parseFloat(pressureValueEl.textContent);
+        const dateObj = new Date();
         
-        const numericVal = parseFloat(currentText);
-        const timeObj = new Date();
-        
-        recordedData.push({ timestamp: timeObj.toISOString(), pressure: numericVal });
+        recordedData.push({ timestamp: dateObj.toISOString(), pressure: numericVal });
         
         const row = document.createElement('tr');
-        row.innerHTML = `<td>${timeObj.toLocaleTimeString()}</td><td>${numericVal} hPa</td>`;
+        row.innerHTML = `<td>${dateObj.toLocaleTimeString()}</td><td>${numericVal} hPa</td>`;
         logTableBody.prepend(row);
-        
         exportBtn.disabled = false;
     });
 
     exportBtn.addEventListener('click', () => {
         if (recordedData.length === 0) return;
-        
-        let csvString = "data:text/csv;charset=utf-8,ISO_Timestamp,Barometric_Pressure_hPa\n";
+        let csvContent = "data:text/csv;charset=utf-8,Timestamp,Pressure_hPa\n";
         recordedData.forEach(item => {
-            csvString += `${item.timestamp},${item.pressure}\n`;
+            csvContent += `${item.timestamp},${item.pressure}\n`;
         });
-        
-        const encodedUri = encodeURI(csvString);
-        const targetLink = document.createElement("a");
-        targetLink.setAttribute("href", encodedUri);
-        targetLink.setAttribute("download", `web_barometer_data_${Date.now()}.csv`);
-        document.body.appendChild(targetLink);
-        targetLink.click();
-        document.body.removeChild(targetLink);
+        const encodedUri = encodeURI(csvContent);
+        const link = document.createElement("a");
+        link.setAttribute("href", encodedUri);
+        link.setAttribute("download", `pixel9a_barometer_${Date.now()}.csv`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
     });
 
     startBtn.addEventListener('click', () => {
         errorEl.style.display = 'none';
-        startTracking();
+        startHardwareSensor();
     });
 
     initChart();
